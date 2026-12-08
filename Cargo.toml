@@ -12,7 +12,7 @@ authors = ["Asanali Omar"]
 
 [workspace.dependencies]
 wevex-core = { path = "crates/core" }
-wevex-embed = { path = "crates/embed" }
+wevex-embed = { path = "crates/embed", default-features = false }
 wevex-mcp = { path = "crates/mcp" }
 wevex-watchers = { path = "crates/watchers" }
 wevex-service = { path = "crates/service" }
