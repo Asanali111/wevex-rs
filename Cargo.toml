@@ -31,6 +31,7 @@ candle-transformers = "0.11"
 tokenizers = { version = "0.22", default-features = false, features = ["onig"] }
 ureq = "3"
 sha2 = "0.11"
+uuid = { version = "1", features = ["v4"] }
 
 # Dependencies (candle, tokenizers, SQLite) optimised even in dev and test
 # builds: model inference unoptimised is unusably slow, and this avoids the

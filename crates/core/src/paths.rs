@@ -30,7 +30,7 @@ pub fn lock_path() -> Result<PathBuf> {
     Ok(state_dir()?.join("daemon.lock"))
 }
 
-fn home() -> Result<PathBuf> {
+pub fn home() -> Result<PathBuf> {
     let var = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
     std::env::var_os(var)
         .filter(|v| !v.is_empty())
