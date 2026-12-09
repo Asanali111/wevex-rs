@@ -5,7 +5,7 @@ members = ["crates/*", "bins/*"]
 [workspace.package]
 version = "0.3.0"
 edition = "2024"
-rust-version = "1.85"
+rust-version = "1.88"
 license = "Apache-2.0"
 repository = "https://github.com/Asanali111/wevex-rs"
 authors = ["Asanali Omar"]
@@ -31,6 +31,11 @@ candle-transformers = "0.11"
 tokenizers = { version = "0.22", default-features = false, features = ["onig"] }
 ureq = "3"
 sha2 = "0.11"
+rmcp = { version = "3.13", default-features = false, features = ["server", "macros", "transport-io", "transport-streamable-http-server"] }
+schemars = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal", "time", "sync"] }
+tokio-util = "0.7"
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
 uuid = { version = "1", features = ["v4"] }
 
 # Dependencies (candle, tokenizers, SQLite) optimised even in dev and test

@@ -130,7 +130,7 @@ pub fn recall(
     let by_meaning: Vec<String> = if index.is_empty() {
         Vec::new()
     } else {
-        let q = embedder.embed(&[query])?.remove(0);
+        let q = embedder.embed_query(query)?;
         index
             .search(&q, PER_LEG, scopes)
             .into_iter()

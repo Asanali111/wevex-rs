@@ -60,6 +60,28 @@ pub fn mark_used(conn: &Connection, recall_id: &str, fragment_id: &str) -> Resul
     )? > 0)
 }
 
+/// Mark `fragment_id` used in the most recent recall (last 24 hours) that
+/// returned it, optionally only recalls by `client`. This is how an MCP
+/// `get` on a handle counts as use without the agent passing a recall id.
+/// False when no such recall exists.
+pub fn mark_used_latest(
+    conn: &Connection,
+    fragment_id: &str,
+    client: Option<&str>,
+) -> Result<bool> {
+    Ok(conn.execute(
+        "UPDATE recall_links SET used_at = COALESCE(used_at, datetime('now'))
+         WHERE fragment_id = ?1 AND recall_id = (
+           SELECT e.recall_id FROM recall_events e
+             JOIN recall_links l USING (recall_id)
+            WHERE l.fragment_id = ?1
+              AND e.created_at >= datetime('now', '-1 day')
+              AND (?2 IS NULL OR e.client IS ?2)
+            ORDER BY e.created_at DESC, e.rowid DESC LIMIT 1)",
+        params![fragment_id, client],
+    )? > 0)
+}
+
 /// Efficiency over recalls in the last `days` days.
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct Efficiency {
@@ -142,11 +164,15 @@ mod tests {
         .unwrap();
         assert!(mark_used(&c, &rid, &b).unwrap());
         assert!(!mark_used(&c, &rid, "nope").unwrap());
+        assert!(mark_used_latest(&c, &a, Some("test")).unwrap());
+        assert!(!mark_used_latest(&c, &a, Some("other")).unwrap());
+        // Marking twice keeps the first time and still counts once.
+        assert!(mark_used_latest(&c, &a, None).unwrap());
         assert_eq!(fragments::get(&c, &a).unwrap().unwrap().recall_hits, 1);
 
         let e = efficiency(&c, 7).unwrap();
-        assert_eq!((e.recalls, e.returned, e.used), (1, 2, 1));
-        assert_eq!(e.tokens_per_used, Some(40.0));
+        assert_eq!((e.recalls, e.returned, e.used), (1, 2, 2));
+        assert_eq!(e.tokens_per_used, Some(20.0));
         assert_eq!(e.p95_latency_ms, Some(12.0));
     }
 }

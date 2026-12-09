@@ -10,7 +10,10 @@ authors.workspace = true
 [dependencies]
 wevex-core.workspace = true
 wevex-embed = { workspace = true, features = ["bge"] }
+wevex-mcp.workspace = true
 clap.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
 
 [dev-dependencies]
 rusqlite.workspace = true

@@ -28,11 +28,16 @@ behaviour Rust has to match, and is updated whenever the Swift bridge changes.
 
 ## MCP tools
 
+Rust serves these on `127.0.0.1:8765/mcp` (streamable HTTP, same address as
+Swift) and on stdio (`wevexd --stdio`). Scope arguments take a handle
+(`project:x`) or a bare project name (`x`); `personal` means `scope:personal`.
+
 | Tool | Rust |
 |---|---|
-| `recall(query, scope?)` | todo |
-| `remember(content, scope, type?)` | todo |
-| `project_briefing(scope)` | todo |
+| `recall(query, scope?)` | `crates/mcp`: also `k?`, `full?`. Returns handle lines (~15 tokens each) instead of full text unless `full` |
+| `remember(content, scope, type?)` | `crates/mcp`: also `valid_until?`, `about?`, `replaces?`. Writes a memory file, then the row; embeds in the background |
+| `project_briefing(scope)` | `crates/mcp` + `briefing.rs`: two blocks, a stable one (rules + project facts, ≤800 tokens, oldest first, no clock-dependent text) and a volatile one (recent sessions and changes, ≤250 tokens). Differs from Swift on purpose so prompt caches hit |
+| — | `get(handle)`: full text of one fact; counts as use of the recall that returned it. New in Rust |
 
 ## CLI
 
