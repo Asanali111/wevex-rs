@@ -8,11 +8,11 @@ behaviour Rust has to match, and is updated whenever the Swift bridge changes.
 
 | Rule | Swift source | Rust |
 |---|---|---|
-| A session's project is the nearest ancestor of its working directory holding `.git`, below the home folder: handle `project:<slug of folder name>` | `Hooks.swift` `ScopeResolver.projectHandle` | todo |
-| The home folder is never a project, even when it is a git repo. Anything outside a repo resolves to `project:general` (added 2026-11-19; the live DB's old `project:ameliomar` scope was renamed to it) | same | todo |
-| Slug: lowercase, characters outside `a-z0-9._-` become `-`, trimmed; empty becomes `default` | `ScopeResolver.slug` | todo |
-| Unknown `project:` scopes are created on demand under `scope:personal` | `Storage.ensureProjectScope` | todo |
-| Recall with no scope searches every scope | `RecallEngine` | todo |
+| A session's project is the nearest ancestor of its working directory holding `.git`, below the home folder: handle `project:<slug of folder name>` | `Hooks.swift` `ScopeResolver.projectHandle` | `scope.rs` |
+| The home folder is never a project, even when it is a git repo. Anything outside a repo resolves to `project:general` (added 2026-11-19; the live DB's old `project:ameliomar` scope was renamed to it) | same | `scope.rs` |
+| Slug: lowercase, characters outside `a-z0-9._-` become `-`, trimmed; empty becomes `default` | `ScopeResolver.slug` | `scope.rs` |
+| Unknown `project:` scopes are created on demand under `scope:personal` | `Storage.ensureProjectScope` | `scope.rs` |
+| Recall with no scope searches every scope | `RecallEngine` | `recall::recall(scopes = None)`; with a scope, Rust also searches its ancestors (`scope::with_ancestors`) so personal preferences show up in project recall. Differs from Swift on purpose |
 
 ## Hooks (`wevex hook <event>`, Claude Code)
 
@@ -56,4 +56,5 @@ behaviour Rust has to match, and is updated whenever the Swift bridge changes.
   commits) stays database-only. Location is the `memory_dir` setting;
   default `<Obsidian vault>/Wevex/Memory/` (vault from `obsidian.json`),
   fallback `~/wevex-memory`. Swift draft: `Sources/WevexCore/Memory/MemoryFiles.swift`
-  (uncommitted, does not compile).
+  (uncommitted, does not compile). Rust: `memory.rs` (`remember`, `sync`,
+  generated indexes); `WEVEX_MEMORY_DIR` overrides the location.

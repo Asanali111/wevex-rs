@@ -36,6 +36,12 @@ pub enum Error {
     #[error(transparent)]
     Embed(#[from] wevex_embed::Error),
 
+    #[error("{0}")]
+    Invalid(String),
+
+    #[error("no fragment with id {0}")]
+    NotFound(String),
+
     #[error("could not determine the home directory")]
     NoHome,
 }

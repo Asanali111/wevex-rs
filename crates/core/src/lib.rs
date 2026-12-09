@@ -3,9 +3,12 @@
 pub mod embedding;
 pub mod error;
 pub mod lock;
+pub mod memory;
 pub mod paths;
 pub mod recall;
+pub mod scope;
 pub mod storage;
+pub mod usage;
 pub mod value;
 
 pub use error::{Error, Result};

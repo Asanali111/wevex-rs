@@ -9,7 +9,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use rusqlite::{Connection, params_from_iter, types::Value};
+use rusqlite::{Connection, OptionalExtension, params_from_iter, types::Value};
 use wevex_embed::Embedder;
 
 use crate::Result;
@@ -150,6 +150,85 @@ pub fn recall(
             score,
         })
         .collect())
+}
+
+/// Rough token count for budgeting output: about 4 characters per token
+/// for English and code. Good enough to keep replies inside a tier budget.
+pub fn estimate_tokens(text: &str) -> usize {
+    text.chars().count().div_ceil(4)
+}
+
+/// Characters of an id shown in a handle. 8 hex chars of a UUID are unique
+/// in any realistic memory; [`crate::storage::fragments::resolve`] expands them.
+pub const HANDLE_LEN: usize = 8;
+
+/// Recall results as handles: one short line per hit (id, type, scope,
+/// title), not the full text. The agent expands only what it needs, so a
+/// recall costs ~15 tokens per result instead of hundreds. Stops before
+/// `budget` tokens; returns the text and the ids it includes.
+pub fn render_handles(
+    conn: &Connection,
+    hits: &[Hit],
+    budget: usize,
+) -> Result<(String, Vec<String>)> {
+    render(conn, hits, budget, false)
+}
+
+/// Recall results with their full text, for when the agent asked for it.
+/// Each block is `## <handle> <type> · <scope>` then the content.
+pub fn render_full(
+    conn: &Connection,
+    hits: &[Hit],
+    budget: usize,
+) -> Result<(String, Vec<String>)> {
+    render(conn, hits, budget, true)
+}
+
+fn render(
+    conn: &Connection,
+    hits: &[Hit],
+    budget: usize,
+    full: bool,
+) -> Result<(String, Vec<String>)> {
+    let mut out = String::new();
+    let mut ids = Vec::new();
+    let mut used = 0;
+    for h in hits {
+        let Some((kind, content, scope)) = conn
+            .query_row(
+                "SELECT f.type, f.content, s.handle FROM fragments f
+                 JOIN scopes s ON s.id = f.scope_id WHERE f.id = ?1",
+                [&h.id],
+                |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                    ))
+                },
+            )
+            .optional()?
+        else {
+            continue;
+        };
+        let handle: String = h.id.chars().take(HANDLE_LEN).collect();
+        let block = if full {
+            format!("## {handle} {kind} · {scope}\n{}\n\n", content.trim())
+        } else {
+            format!(
+                "- {handle} {kind} · {scope} · {}\n",
+                crate::memory::title(&content)
+            )
+        };
+        let cost = estimate_tokens(&block);
+        if used + cost > budget && !ids.is_empty() {
+            break;
+        }
+        used += cost;
+        out.push_str(&block);
+        ids.push(h.id.clone());
+    }
+    Ok((out.trim_end().to_string(), ids))
 }
 
 #[cfg(test)]

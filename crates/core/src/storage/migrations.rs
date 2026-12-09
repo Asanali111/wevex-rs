@@ -26,6 +26,11 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "fragment_vectors",
         sql: include_str!("../../migrations/0002_fragment_vectors.sql"),
     },
+    Migration {
+        version: 3,
+        name: "recall_usage",
+        sql: include_str!("../../migrations/0003_recall_usage.sql"),
+    },
 ];
 
 pub const LATEST: i64 = MIGRATIONS[MIGRATIONS.len() - 1].version;
@@ -62,6 +67,17 @@ const LEGACY_COLUMNS: &[(&str, &str, &str)] = &[
     ("fragments", "dedupe_key", "TEXT"),
     ("fragments", "recall_hits", "INTEGER NOT NULL DEFAULT 0"),
     ("fragments", "last_recalled_at", "TEXT"),
+];
+
+/// Columns migration 0003 adds. Added in code, not SQL, because `ALTER
+/// TABLE ADD COLUMN` has no `IF NOT EXISTS` and a v0.2.2 database (which
+/// reports version 0) may be re-run through every migration.
+const RECALL_USAGE_COLUMNS: &[(&str, &str, &str)] = &[
+    ("recall_links", "rank", "INTEGER"),
+    ("recall_links", "used_at", "TEXT"),
+    ("recall_events", "client", "TEXT"),
+    ("recall_events", "tokens", "INTEGER"),
+    ("recall_events", "latency_ms", "REAL"),
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -105,6 +121,9 @@ pub fn migrate(conn: &mut Connection) -> Result<MigrationReport> {
             // Repair before the baseline: its indexes reference these columns.
             report.repaired_columns = repair_legacy_columns(&tx)?;
         }
+        if m.version == 3 {
+            add_missing_columns(&tx, RECALL_USAGE_COLUMNS)?;
+        }
         tx.execute_batch(m.sql)?;
         tx.pragma_update(None, "user_version", m.version)?;
         report.to = m.version;
@@ -123,15 +142,20 @@ pub fn has_tables(conn: &Connection) -> Result<bool> {
     )?)
 }
 
-fn repair_legacy_columns(conn: &Connection) -> Result<Vec<String>> {
+fn add_missing_columns(conn: &Connection, columns: &[(&str, &str, &str)]) -> Result<Vec<String>> {
     let mut added = Vec::new();
-    for (table, column, ddl) in LEGACY_COLUMNS {
+    for (table, column, ddl) in columns {
         if !table_exists(conn, table)? || column_exists(conn, table, column)? {
             continue;
         }
         conn.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} {ddl}"))?;
         added.push(format!("{table}.{column}"));
     }
+    Ok(added)
+}
+
+fn repair_legacy_columns(conn: &Connection) -> Result<Vec<String>> {
+    let added = add_missing_columns(conn, LEGACY_COLUMNS)?;
     if added.iter().any(|c| c == "fragments.value") {
         backfill_values(conn)?;
     }
