@@ -145,6 +145,7 @@ pub struct Cutoffs {
     pub keyword_ratio: f64,
     /// Keyword hits scoring weaker than this BM25 magnitude are dropped
     /// (FTS5 scores are negative; 3.0 keeps scores ≤ -3.0). 0 turns it off.
+    /// Not applied while no vectors exist, when keyword is the only leg.
     pub min_bm25: f64,
 }
 
@@ -159,13 +160,17 @@ impl Cutoffs {
         }
     }
 
-    /// Tuned for bge-small-en-v1.5 on the live database: see
-    /// `bins/wevexd/examples/tune.rs`.
+    /// Tuned for bge-small-en-v1.5 with `bins/wevexd/examples/tune.rs` on
+    /// the live database (Dec 2026, ~70 memories): 35 related queries all
+    /// kept results, 20 unrelated ones all returned nothing. Unrelated
+    /// queries peaked at cosine 0.59 and BM25 -4.4; the old floor of 0.5
+    /// with no keyword cutoff returned results for all 20. BM25 grows with
+    /// the corpus, so re-run the tune example as memory grows.
     pub const BGE_SMALL: Self = Self {
         min_similarity: 0.62,
         max_drop: 0.08,
         keyword_ratio: 0.25,
-        min_bm25: 0.0,
+        min_bm25: 5.0,
     };
 }
 
@@ -210,7 +215,18 @@ pub fn recall(
     if k == 0 || query.trim().is_empty() {
         return Ok(Vec::new());
     }
-    let by_keyword = cut_keyword(keyword(conn, query, scopes, PER_LEG)?, cut);
+    // Without vectors (model not loaded yet, first start) keyword is the
+    // only signal; its absolute floor assumes the meaning leg covers
+    // paraphrases, so drop it rather than return nothing.
+    let kw_cut = if index.is_empty() {
+        Cutoffs {
+            min_bm25: 0.0,
+            ..cut
+        }
+    } else {
+        cut
+    };
+    let by_keyword = cut_keyword(keyword(conn, query, scopes, PER_LEG)?, kw_cut);
     let by_meaning: Vec<String> = if index.is_empty() {
         Vec::new()
     } else {

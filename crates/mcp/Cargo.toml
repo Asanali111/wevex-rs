@@ -17,9 +17,10 @@ serde.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
 axum.workspace = true
+rusqlite.workspace = true
+serde_json.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
-serde_json.workspace = true
-rusqlite.workspace = true
+tokio = { workspace = true, features = ["io-util"] }
 rmcp = { workspace = true, features = ["client", "transport-streamable-http-client-reqwest", "reqwest"] }

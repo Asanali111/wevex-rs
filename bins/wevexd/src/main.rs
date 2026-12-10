@@ -30,9 +30,9 @@ struct Cli {
     /// Serve MCP on stdin/stdout instead of HTTP.
     #[arg(long)]
     stdio: bool,
-    /// HTTP address to listen on.
-    #[arg(long, default_value = wevex_mcp::DEFAULT_ADDR)]
-    addr: SocketAddr,
+    /// HTTP address to listen on [default: $WEVEX_ADDR, else 127.0.0.1:8765].
+    #[arg(long)]
+    addr: Option<SocketAddr>,
     /// Database file [default: $WEVEX_DB, else <state dir>/wevex.db].
     #[arg(long)]
     db: Option<PathBuf>,
@@ -52,11 +52,13 @@ fn main() {
 
 fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
     let _lock = InstanceLock::acquire(&paths::lock_path()?)?;
+    let addr: SocketAddr = match cli.addr {
+        Some(a) => a,
+        None => paths::daemon_addr().parse()?,
+    };
     let db = match cli.db {
         Some(p) => p,
-        None => std::env::var_os("WEVEX_DB")
-            .map(PathBuf::from)
-            .unwrap_or(paths::db_path()?),
+        None => paths::effective_db()?,
     };
     let memory_dir = match cli.memory_dir {
         Some(p) => p,
@@ -67,9 +69,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
         eprintln!("wevexd: migrated database: {m:?}");
     }
 
-    let models = std::env::var_os("WEVEX_MODEL_CACHE")
-        .map(PathBuf::from)
-        .unwrap_or(paths::state_dir()?.join("models"));
+    let models = paths::models_dir()?;
     let model = Arc::new(Managed::new(
         BgeSmall::ID,
         BgeSmall::DIM,
@@ -116,13 +116,32 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             return wevex_mcp::serve_stdio(engine).await;
         }
         let ct = CancellationToken::new();
-        let (addr, serve) = wevex_mcp::bind_http(engine, cli.addr, ct.clone()).await?;
+        let (addr, serve) = wevex_mcp::bind_http(engine, addr, ct.clone()).await?;
         eprintln!("wevexd: MCP on http://{addr}{}", wevex_mcp::PATH);
+        // Ctrl-C, or SIGTERM from launchd / `kill`.
+        let stop = ct.clone();
         tokio::spawn(async move {
-            let _ = tokio::signal::ctrl_c().await;
-            ct.cancel();
+            terminated().await;
+            stop.cancel();
         });
-        serve.await
+        serve.await?;
+        eprintln!("wevexd: stopped");
+        Ok::<_, std::io::Error>(())
     })?;
     Ok(())
+}
+
+async fn terminated() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        if let Ok(mut term) = signal(SignalKind::terminate()) {
+            tokio::select! {
+                _ = tokio::signal::ctrl_c() => {}
+                _ = term.recv() => {}
+            }
+            return;
+        }
+    }
+    let _ = tokio::signal::ctrl_c().await;
 }

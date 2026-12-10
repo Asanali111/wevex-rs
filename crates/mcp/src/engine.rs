@@ -2,7 +2,7 @@
 //! store, the model and the memory files. The server runs these on the
 //! blocking pool; tests call them directly.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Instant;
@@ -33,6 +33,9 @@ pub struct Engine {
     cutoffs: Cutoffs,
     /// One embedding pass at a time.
     embedding: Mutex<()>,
+    /// Fragments already injected into each session by the prompt hook, so
+    /// a fact is offered once per session.
+    pub(crate) injected: Mutex<HashMap<String, HashSet<String>>>,
 }
 
 /// A recall request.
@@ -89,6 +92,7 @@ impl Engine {
             memory_dir,
             cutoffs: Cutoffs::BGE_SMALL,
             embedding: Mutex::new(()),
+            injected: Mutex::new(HashMap::new()),
         })
     }
 
@@ -127,47 +131,50 @@ impl Engine {
         Ok(n)
     }
 
-    /// Recall as compact handles (or full text with `full`), logged for the
-    /// efficiency metrics.
-    pub fn recall(&self, a: &RecallArgs, client: Option<&str>) -> Result<String> {
-        let started = Instant::now();
-        let k = a.k.unwrap_or(DEFAULT_K).clamp(1, MAX_K);
-        let scope = a.scope.as_deref().map(normalize_scope);
-        let (text, ids) = self.store.read(|c| {
-            let scopes: Option<HashSet<String>> = match &scope {
-                Some(h) => Some(scope::with_ancestors(c, h)?),
-                None => None,
-            };
-            let index = self.index.read().unwrap_or_else(|e| e.into_inner());
-            let hits = recall::recall(
-                c,
-                self.embedder.as_ref(),
-                &index,
-                &a.query,
-                scopes.as_ref(),
-                k,
-                self.cutoffs,
-            )?;
-            if a.full {
-                recall::render_full(c, &hits, FULL_BUDGET)
-            } else {
-                recall::render_handles(c, &hits, HANDLES_BUDGET)
-            }
-        })?;
-        let text = if ids.is_empty() {
-            "No matching memories.".to_string()
-        } else {
-            text
+    /// Ranked hits for `query` in `scope` (normalized handle) and its
+    /// ancestors, or everywhere.
+    pub(crate) fn hits(
+        &self,
+        c: &rusqlite::Connection,
+        query: &str,
+        scope: Option<&str>,
+        k: usize,
+    ) -> Result<Vec<recall::Hit>> {
+        let scopes: Option<HashSet<String>> = match scope {
+            Some(h) => Some(scope::with_ancestors(c, h)?),
+            None => None,
         };
+        let index = self.index.read().unwrap_or_else(|e| e.into_inner());
+        recall::recall(
+            c,
+            self.embedder.as_ref(),
+            &index,
+            query,
+            scopes.as_ref(),
+            k,
+            self.cutoffs,
+        )
+    }
+
+    /// Log a recall for the efficiency metrics. Bookkeeping: failures are
+    /// ignored so they never cost the agent its answer.
+    pub(crate) fn log(
+        &self,
+        query: &str,
+        scope: Option<&str>,
+        client: Option<&str>,
+        ids: Vec<String>,
+        text: &str,
+        started: Instant,
+    ) {
         let log = (
-            a.query.clone(),
-            scope.unwrap_or_else(|| "*".into()),
+            query.to_string(),
+            scope.unwrap_or("*").to_string(),
             client.map(str::to_owned),
             ids,
-            estimate_tokens(&text) as i64,
+            estimate_tokens(text) as i64,
             started.elapsed().as_secs_f64() * 1000.0,
         );
-        // Logging is bookkeeping: a failure must not cost the agent its answer.
         let _ = self.store.write(move |c| {
             let (query, scope_handle, client, returned, tokens, latency) = log;
             usage::log_recall(
@@ -182,6 +189,28 @@ impl Engine {
                 },
             )
         });
+    }
+
+    /// Recall as compact handles (or full text with `full`), logged for the
+    /// efficiency metrics.
+    pub fn recall(&self, a: &RecallArgs, client: Option<&str>) -> Result<String> {
+        let started = Instant::now();
+        let k = a.k.unwrap_or(DEFAULT_K).clamp(1, MAX_K);
+        let scope = a.scope.as_deref().map(normalize_scope);
+        let (text, ids) = self.store.read(|c| {
+            let hits = self.hits(c, &a.query, scope.as_deref(), k)?;
+            if a.full {
+                recall::render_full(c, &hits, FULL_BUDGET)
+            } else {
+                recall::render_handles(c, &hits, HANDLES_BUDGET)
+            }
+        })?;
+        let text = if ids.is_empty() {
+            "No matching memories.".to_string()
+        } else {
+            text
+        };
+        self.log(&a.query, scope.as_deref(), client, ids, &text, started);
         Ok(text)
     }
 
