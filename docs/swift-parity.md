@@ -18,13 +18,13 @@ behaviour Rust has to match, and is updated whenever the Swift bridge changes.
 
 | Event | Behaviour | Rust |
 |---|---|---|
-| `session-start` | Briefing for the project: last sessions (`conversation` fragments, 30 days, up to 4) and recent non-conversation fragments (up to 6) | todo |
-| `user-prompt-submit` | Appends `U: <prompt>` (≤240 chars) to the session digest `session:<id>`; skips `/` commands and `<`-prefixed harness text; injects up to 3 relevant memories once per session | todo |
-| `stop` | Appends `A: <closing message>` (≤500 chars), replacing a previous `A:` line from the same turn | todo |
-| `post-tool-use` | A `git commit` in a repo becomes a `state` fragment: `Commit <short> in <project>: <subject>` | todo |
-| Digest | One `conversation` fragment per session, header `Session <date> in <project>`, last 20 lines kept | todo |
-| Errors | Never fail the hook; log to `~/.config/wevex/logs/hooks.log` | todo |
-| Testing | `WEVEX_DB` overrides the database path | todo |
+| `session-start` | Briefing for the project: last sessions (`conversation` fragments, 30 days, up to 4) and recent non-conversation fragments (up to 6) | `hooks.rs`: the two-part project briefing |
+| `user-prompt-submit` | Appends `U: <prompt>` (≤240 chars) to the session digest `session:<id>`; skips `/` commands and `<`-prefixed harness text; injects up to 3 relevant memories once per session | `hooks.rs`: also skips this session's own digest; nothing injected below the relevance cutoffs |
+| `stop` | Appends `A: <closing message>` (≤500 chars), replacing a previous `A:` line from the same turn | `hooks.rs`: `last_assistant_message`, else the transcript's last assistant text |
+| `post-tool-use` | A `git commit` in a repo becomes a `state` fragment: `Commit <short> in <project>: <subject>` | `hooks.rs`: id `commit:<full sha>` |
+| Digest | One `conversation` fragment per session, header `Session <date> in <project>`, last 20 lines kept | `hooks.rs`: id `session:<id>` |
+| Errors | Never fail the hook; log to `~/.config/wevex/logs/hooks.log` | `wevex hook`: exits 0 always; errors to `<state dir>/logs/hooks.log` |
+| Testing | `WEVEX_DB` overrides the database path | `wevexd` (`WEVEX_DB`); also `WEVEX_ADDR`, `WEVEX_HOME`, `WEVEX_MEMORY_DIR`, `WEVEX_MODEL_CACHE` |
 
 ## MCP tools
 
@@ -42,7 +42,11 @@ Swift) and on stdio (`wevexd --stdio`). Scope arguments take a handle
 ## CLI
 
 `up`, `down`, `restart`, `status`, `doctor`, `note`, `recall`, `briefing`
-(`connect` is a stub in Swift too).
+(`connect` is a stub in Swift too). Rust: `bins/wevex`, talking to the
+daemon's local JSON API (`/health`, `/v1/*`, loopback `Host`, no `Origin`,
+`x-wevex: 1` required). Also `hook <event>`, `hooks` (prints the
+`settings.json` block) and `service install|uninstall|status` (launchd label
+`dev.wevex.wevexd`, Windows task `wevexd`; separate from the Swift agent).
 
 ## Planned, not in Swift yet
 

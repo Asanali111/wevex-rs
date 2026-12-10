@@ -30,6 +30,20 @@ bins/wevexd      the daemon, started by `wevex up`
 cargo build --release
 ```
 
+## Use
+
+```
+wevex up                  # start the daemon (MCP on 127.0.0.1:8765/mcp)
+wevex status | doctor     # what it holds | check DB, model, memory folder, port, hooks
+wevex note "fact" -t decision
+wevex recall "query"      # this folder's project; --all for every scope
+wevex briefing
+wevex hooks               # settings.json block for the Claude Code hooks
+wevex service install     # start at login (launchd / Task Scheduler)
+```
+
+`WEVEX_ADDR` moves the daemon off 8765, e.g. to run beside the Swift bridge.
+
 ## MCP
 
 `wevexd` serves MCP on `http://127.0.0.1:8765/mcp`; `wevexd --stdio` serves one

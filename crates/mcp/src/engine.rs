@@ -2,7 +2,7 @@
 //! store, the model and the memory files. The server runs these on the
 //! blocking pool; tests call them directly.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Instant;
@@ -10,7 +10,7 @@ use std::time::Instant;
 use wevex_core::briefing::{self, Briefing};
 use wevex_core::embedding::{VectorIndex, embed_pending, model_key};
 use wevex_core::memory::{self, Remember, SyncReport};
-use wevex_core::recall::{self, estimate_tokens};
+use wevex_core::recall::{self, Cutoffs, estimate_tokens};
 use wevex_core::storage::{Store, fragments};
 use wevex_core::{Error, Result, scope, usage};
 use wevex_embed::Embedder;
@@ -23,9 +23,6 @@ pub const MAX_K: usize = 20;
 pub const HANDLES_BUDGET: usize = 250;
 /// Token budget for a recall with full text (fallback chunk tier: 300–500).
 pub const FULL_BUDGET: usize = 500;
-/// Cosine floor for the meaning leg. bge-small puts unrelated text around
-/// 0.3–0.45 and related text above 0.55; tune on the labelled eval.
-pub const MIN_SIMILARITY: f32 = 0.5;
 
 pub struct Engine {
     store: Store,
@@ -33,9 +30,12 @@ pub struct Engine {
     model: String,
     index: RwLock<VectorIndex>,
     memory_dir: PathBuf,
-    min_similarity: f32,
+    cutoffs: Cutoffs,
     /// One embedding pass at a time.
     embedding: Mutex<()>,
+    /// Fragments already injected into each session by the prompt hook, so
+    /// a fact is offered once per session.
+    pub(crate) injected: Mutex<HashMap<String, HashSet<String>>>,
 }
 
 /// A recall request.
@@ -90,13 +90,15 @@ impl Engine {
             model,
             index: RwLock::new(index),
             memory_dir,
-            min_similarity: MIN_SIMILARITY,
+            cutoffs: Cutoffs::BGE_SMALL,
             embedding: Mutex::new(()),
+            injected: Mutex::new(HashMap::new()),
         })
     }
 
-    pub fn with_min_similarity(mut self, v: f32) -> Self {
-        self.min_similarity = v;
+    /// Replace the default (bge-small) relevance cutoffs.
+    pub fn with_cutoffs(mut self, c: Cutoffs) -> Self {
+        self.cutoffs = c;
         self
     }
 
@@ -129,47 +131,50 @@ impl Engine {
         Ok(n)
     }
 
-    /// Recall as compact handles (or full text with `full`), logged for the
-    /// efficiency metrics.
-    pub fn recall(&self, a: &RecallArgs, client: Option<&str>) -> Result<String> {
-        let started = Instant::now();
-        let k = a.k.unwrap_or(DEFAULT_K).clamp(1, MAX_K);
-        let scope = a.scope.as_deref().map(normalize_scope);
-        let (text, ids) = self.store.read(|c| {
-            let scopes: Option<HashSet<String>> = match &scope {
-                Some(h) => Some(scope::with_ancestors(c, h)?),
-                None => None,
-            };
-            let index = self.index.read().unwrap_or_else(|e| e.into_inner());
-            let hits = recall::recall(
-                c,
-                self.embedder.as_ref(),
-                &index,
-                &a.query,
-                scopes.as_ref(),
-                k,
-                self.min_similarity,
-            )?;
-            if a.full {
-                recall::render_full(c, &hits, FULL_BUDGET)
-            } else {
-                recall::render_handles(c, &hits, HANDLES_BUDGET)
-            }
-        })?;
-        let text = if ids.is_empty() {
-            "No matching memories.".to_string()
-        } else {
-            text
+    /// Ranked hits for `query` in `scope` (normalized handle) and its
+    /// ancestors, or everywhere.
+    pub(crate) fn hits(
+        &self,
+        c: &rusqlite::Connection,
+        query: &str,
+        scope: Option<&str>,
+        k: usize,
+    ) -> Result<Vec<recall::Hit>> {
+        let scopes: Option<HashSet<String>> = match scope {
+            Some(h) => Some(scope::with_ancestors(c, h)?),
+            None => None,
         };
+        let index = self.index.read().unwrap_or_else(|e| e.into_inner());
+        recall::recall(
+            c,
+            self.embedder.as_ref(),
+            &index,
+            query,
+            scopes.as_ref(),
+            k,
+            self.cutoffs,
+        )
+    }
+
+    /// Log a recall for the efficiency metrics. Bookkeeping: failures are
+    /// ignored so they never cost the agent its answer.
+    pub(crate) fn log(
+        &self,
+        query: &str,
+        scope: Option<&str>,
+        client: Option<&str>,
+        ids: Vec<String>,
+        text: &str,
+        started: Instant,
+    ) {
         let log = (
-            a.query.clone(),
-            scope.unwrap_or_else(|| "*".into()),
+            query.to_string(),
+            scope.unwrap_or("*").to_string(),
             client.map(str::to_owned),
             ids,
-            estimate_tokens(&text) as i64,
+            estimate_tokens(text) as i64,
             started.elapsed().as_secs_f64() * 1000.0,
         );
-        // Logging is bookkeeping: a failure must not cost the agent its answer.
         let _ = self.store.write(move |c| {
             let (query, scope_handle, client, returned, tokens, latency) = log;
             usage::log_recall(
@@ -184,6 +189,28 @@ impl Engine {
                 },
             )
         });
+    }
+
+    /// Recall as compact handles (or full text with `full`), logged for the
+    /// efficiency metrics.
+    pub fn recall(&self, a: &RecallArgs, client: Option<&str>) -> Result<String> {
+        let started = Instant::now();
+        let k = a.k.unwrap_or(DEFAULT_K).clamp(1, MAX_K);
+        let scope = a.scope.as_deref().map(normalize_scope);
+        let (text, ids) = self.store.read(|c| {
+            let hits = self.hits(c, &a.query, scope.as_deref(), k)?;
+            if a.full {
+                recall::render_full(c, &hits, FULL_BUDGET)
+            } else {
+                recall::render_handles(c, &hits, HANDLES_BUDGET)
+            }
+        })?;
+        let text = if ids.is_empty() {
+            "No matching memories.".to_string()
+        } else {
+            text
+        };
+        self.log(&a.query, scope.as_deref(), client, ids, &text, started);
         Ok(text)
     }
 

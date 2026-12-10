@@ -9,7 +9,7 @@ use std::time::Instant;
 
 use rusqlite::{Connection, OpenFlags};
 use wevex_core::embedding::{VectorIndex, embed_pending, model_key, part_texts, pending};
-use wevex_core::recall::recall;
+use wevex_core::recall::{Cutoffs, recall};
 use wevex_core::storage::{Store, backup};
 use wevex_embed::{BgeSmall, Embedder};
 
@@ -69,7 +69,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let index = store.read(|c| VectorIndex::load(c, &model_key(&model), model.dim()))?;
     for q in &queries {
         let t = Instant::now();
-        let hits = store.read(|c| recall(c, &model, &index, q, None, 3, 0.0))?;
+        let hits = store.read(|c| recall(c, &model, &index, q, None, 3, Cutoffs::floor(0.0)))?;
         let search = t.elapsed();
         println!("\n\"{q}\"  (hybrid recall incl. query embedding {search:?})");
         for h in hits {

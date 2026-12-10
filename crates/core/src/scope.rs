@@ -141,9 +141,31 @@ pub fn ensure(conn: &Connection, handle: &str) -> Result<String> {
     Ok(id)
 }
 
-/// Scope ids a recall in `handle` searches: the scope and its ancestors, so a
-/// project recall also sees personal preferences. Empty when `handle` is
-/// unknown.
+/// Every scope that holds the user's own facts: `scope:personal` and any
+/// top-level `personal`-type scope. Python v0.2.2 wrote personal facts to
+/// `personal:<username>`; Swift and Rust use `scope:personal`. Reading both
+/// keeps old preferences in recall and briefings without moving rows the
+/// other builds still read.
+pub fn personal_ids(conn: &Connection) -> Result<HashSet<String>> {
+    let mut stmt = conn.prepare(
+        "SELECT id FROM scopes
+          WHERE handle = ?1 OR (type = 'personal' AND parent_scope_id IS NULL)",
+    )?;
+    let ids = stmt
+        .query_map([PERSONAL], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(ids)
+}
+
+/// Whether `handle` names one of the [`personal_ids`] scopes (`personal`,
+/// `scope:personal`, `personal:<name>`).
+pub fn is_personal(handle: &str) -> bool {
+    handle == PERSONAL || handle.starts_with("personal:")
+}
+
+/// Scope ids a recall in `handle` searches: the scope, its ancestors and the
+/// user's personal scopes, so a project recall also sees personal
+/// preferences. Empty when `handle` is unknown.
 pub fn with_ancestors(conn: &Connection, handle: &str) -> Result<HashSet<String>> {
     let mut stmt = conn.prepare(
         "WITH RECURSIVE up(id, parent) AS (
@@ -153,9 +175,12 @@ pub fn with_ancestors(conn: &Connection, handle: &str) -> Result<HashSet<String>
          )
          SELECT id FROM up",
     )?;
-    let ids = stmt
+    let mut ids: HashSet<String> = stmt
         .query_map([handle], |r| r.get(0))?
         .collect::<rusqlite::Result<_>>()?;
+    if !ids.is_empty() {
+        ids.extend(personal_ids(conn)?);
+    }
     Ok(ids)
 }
 
@@ -235,6 +260,29 @@ mod tests {
         let ids = with_ancestors(&c, "project:wevex").unwrap();
         assert_eq!(ids, HashSet::from([a, personal]));
         assert!(with_ancestors(&c, "project:nope").unwrap().is_empty());
+    }
+
+    #[test]
+    fn legacy_personal_scope_counts_as_personal() {
+        let c = db();
+        let (personal, owner) = ensure_personal(&c).unwrap();
+        c.execute(
+            "INSERT INTO scopes (id, handle, type, name, owner_id)
+             VALUES ('old', 'personal:ameliomar', 'personal', 'ameliomar', ?1)",
+            [&owner],
+        )
+        .unwrap();
+        let p = ensure(&c, "project:x").unwrap();
+        assert_eq!(
+            personal_ids(&c).unwrap(),
+            HashSet::from([personal.clone(), "old".to_string()])
+        );
+        assert_eq!(
+            with_ancestors(&c, "project:x").unwrap(),
+            HashSet::from([p, personal, "old".to_string()])
+        );
+        assert!(is_personal("personal:ameliomar") && is_personal(PERSONAL));
+        assert!(!is_personal("project:personal"));
     }
 
     #[test]

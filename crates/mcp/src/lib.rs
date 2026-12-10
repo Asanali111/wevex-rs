@@ -1,7 +1,9 @@
 //! MCP server: `recall`, `remember`, `get` and `project_briefing` over
 //! streamable HTTP (`127.0.0.1:8765/mcp`, like the Swift bridge) or stdio.
 
+pub mod api;
 pub mod engine;
+pub mod hooks;
 pub mod server;
 
 use std::net::SocketAddr;
@@ -29,12 +31,15 @@ pub async fn bind_http(
     addr: SocketAddr,
     ct: CancellationToken,
 ) -> std::io::Result<(SocketAddr, impl Future<Output = std::io::Result<()>>)> {
+    let engine_api = engine.clone();
     let service = StreamableHttpService::new(
         move || Ok(WevexServer::new(engine.clone())),
         Arc::new(LocalSessionManager::default()),
         StreamableHttpServerConfig::default().with_cancellation_token(ct.child_token()),
     );
-    let router = axum::Router::new().route_service(PATH, service);
+    let router = axum::Router::new()
+        .route_service(PATH, service)
+        .merge(api::router(engine_api, ct.clone()));
     let listener = tokio::net::TcpListener::bind(addr).await?;
     let bound = listener.local_addr()?;
     let serve = async move {
