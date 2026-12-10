@@ -21,30 +21,53 @@ pub const PER_LEG: usize = 50;
 /// RRF damping constant; 60 is the value from the original RRF paper.
 pub const RRF_K: f64 = 60.0;
 
+/// English words too common to say anything about relevance. With OR
+/// queries, "how does X work" would otherwise match every fact containing
+/// "how", and RRF counts any match, however weak.
+const STOPWORDS: &[&str] = &[
+    "a", "about", "after", "all", "also", "am", "an", "and", "any", "are", "as", "at", "be",
+    "been", "before", "but", "by", "can", "could", "did", "do", "does", "doing", "done", "for",
+    "from", "get", "got", "had", "has", "have", "how", "i", "if", "in", "into", "is", "it", "its",
+    "just", "me", "my", "no", "not", "of", "on", "or", "our", "out", "should", "so", "some",
+    "than", "that", "the", "their", "them", "then", "there", "these", "they", "this", "to", "up",
+    "us", "use", "used", "was", "we", "were", "what", "when", "where", "which", "who", "why",
+    "will", "with", "would", "you", "your",
+];
+
 /// Turn free text into an FTS5 query: each word quoted (so `AND`, `NEAR`,
 /// `*` or `-` are plain words), joined with OR. FTS5's default is AND, which
-/// finds nothing for most multi-word questions. `None` when there is no word
-/// to search for.
+/// finds nothing for most multi-word questions. Stopwords are dropped unless
+/// nothing else is left. `None` when there is no word to search for.
 pub fn fts_query(text: &str) -> Option<String> {
     let mut seen = HashSet::new();
-    let terms: Vec<String> = text
+    let words: Vec<String> = text
         .split(|c: char| !c.is_alphanumeric())
         .filter(|w| !w.is_empty())
         .map(str::to_lowercase)
         .filter(|w| seen.insert(w.clone()))
-        .map(|w| format!("\"{w}\""))
         .collect();
+    let content: Vec<&String> = words
+        .iter()
+        .filter(|w| !STOPWORDS.contains(&w.as_str()))
+        .collect();
+    let keep: Vec<&String> = if content.is_empty() {
+        words.iter().collect()
+    } else {
+        content
+    };
+    let terms: Vec<String> = keep.into_iter().map(|w| format!("\"{w}\"")).collect();
     (!terms.is_empty()).then(|| terms.join(" OR "))
 }
 
-/// Live fragment ids matching `text`, best BM25 first. Scope filtering runs
+/// Live fragment ids matching `text` with their BM25 score (lower is
+/// better; FTS5 scores are negative), best first. Scope filtering runs
 /// inside the query so a narrow scope still gets `limit` results.
 pub fn keyword(
     conn: &Connection,
     text: &str,
     scopes: Option<&HashSet<String>>,
     limit: usize,
-) -> Result<Vec<String>> {
+) -> Result<Vec<(String, f64)>> {
     let Some(q) = fts_query(text) else {
         return Ok(Vec::new());
     };
@@ -64,7 +87,7 @@ pub fn keyword(
     };
     args.push(Value::Integer(limit as i64));
     let mut stmt = conn.prepare(&format!(
-        "SELECT f.id
+        "SELECT f.id, bm25(fragments_fts)
            FROM fragments_fts
            JOIN fragments f ON f.id = fragments_fts.fragment_id
           WHERE fragments_fts MATCH ?1 AND {LIVE} {scope_sql}
@@ -73,8 +96,8 @@ pub fn keyword(
         args.len()
     ))?;
     let ids = stmt
-        .query_map(params_from_iter(args), |r| r.get(0))?
-        .collect::<rusqlite::Result<Vec<String>>>()?;
+        .query_map(params_from_iter(args), |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<Vec<(String, f64)>>>()?;
     Ok(ids)
 }
 
@@ -105,15 +128,76 @@ pub struct Hit {
     pub by_meaning: bool,
 }
 
+/// Relevance cutoffs applied to each leg before fusion. RRF only sees
+/// ranks, so without them a query nothing relates to still gets `k`
+/// results: the meaning leg always has a nearest neighbour and the keyword
+/// leg matches any shared word. Dropping weak candidates lets recall return
+/// nothing, which is the right answer for an unrelated query.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Cutoffs {
+    /// Meaning hits below this cosine are dropped. Model-specific.
+    pub min_similarity: f32,
+    /// Meaning hits more than this below the best one are dropped: a strong
+    /// match makes its weak neighbours noise. `f32::INFINITY` turns it off.
+    pub max_drop: f32,
+    /// Keyword hits whose BM25 is weaker than this fraction of the best
+    /// keyword hit are dropped. 0 turns it off.
+    pub keyword_ratio: f64,
+    /// Keyword hits scoring weaker than this BM25 magnitude are dropped
+    /// (FTS5 scores are negative; 3.0 keeps scores ≤ -3.0). 0 turns it off.
+    pub min_bm25: f64,
+}
+
+impl Cutoffs {
+    /// Only an absolute cosine floor (tests, the hash embedder).
+    pub const fn floor(min_similarity: f32) -> Self {
+        Self {
+            min_similarity,
+            max_drop: f32::INFINITY,
+            keyword_ratio: 0.0,
+            min_bm25: 0.0,
+        }
+    }
+
+    /// Tuned for bge-small-en-v1.5 on the live database: see
+    /// `bins/wevexd/examples/tune.rs`.
+    pub const BGE_SMALL: Self = Self {
+        min_similarity: 0.62,
+        max_drop: 0.08,
+        keyword_ratio: 0.25,
+        min_bm25: 0.0,
+    };
+}
+
+/// Apply the meaning cutoffs to a best-first `(id, cosine)` list.
+pub fn cut_meaning(hits: Vec<(String, f32)>, c: Cutoffs) -> Vec<String> {
+    let Some(best) = hits.first().map(|h| h.1) else {
+        return Vec::new();
+    };
+    hits.into_iter()
+        .filter(|(_, s)| *s >= c.min_similarity && best - *s <= c.max_drop)
+        .map(|(id, _)| id)
+        .collect()
+}
+
+/// Apply the keyword cutoff to a best-first `(id, bm25)` list.
+pub fn cut_keyword(hits: Vec<(String, f64)>, c: Cutoffs) -> Vec<String> {
+    let Some(best) = hits.first().map(|h| h.1) else {
+        return Vec::new();
+    };
+    // bm25() is negative; more negative is better.
+    hits.into_iter()
+        .filter(|(_, s)| c.keyword_ratio <= 0.0 || *s <= best * c.keyword_ratio)
+        .filter(|(_, s)| *s <= -c.min_bm25)
+        .map(|(id, _)| id)
+        .collect()
+}
+
 /// Top `k` live fragments for `query`, optionally limited to scope ids.
 /// `index` must hold vectors made by `embedder` (see
 /// [`crate::embedding::model_key`]); fragments not embedded yet are still
-/// found by keyword.
-///
-/// The meaning leg always has a nearest neighbour, even for a query nothing
-/// relates to, so matches below `min_similarity` (cosine) are dropped
-/// before fusion. The right floor depends on the model; set it from the
-/// labelled eval.
+/// found by keyword. May return fewer than `k`, or nothing, when the
+/// candidates fail `cut`.
 pub fn recall(
     conn: &Connection,
     embedder: &dyn Embedder,
@@ -121,22 +205,17 @@ pub fn recall(
     query: &str,
     scopes: Option<&HashSet<String>>,
     k: usize,
-    min_similarity: f32,
+    cut: Cutoffs,
 ) -> Result<Vec<Hit>> {
     if k == 0 || query.trim().is_empty() {
         return Ok(Vec::new());
     }
-    let by_keyword = keyword(conn, query, scopes, PER_LEG)?;
+    let by_keyword = cut_keyword(keyword(conn, query, scopes, PER_LEG)?, cut);
     let by_meaning: Vec<String> = if index.is_empty() {
         Vec::new()
     } else {
         let q = embedder.embed_query(query)?;
-        index
-            .search(&q, PER_LEG, scopes)
-            .into_iter()
-            .filter(|(_, sim)| *sim >= min_similarity)
-            .map(|(id, _)| id)
-            .collect()
+        cut_meaning(index.search(&q, PER_LEG, scopes), cut)
     };
     let kw: HashSet<&str> = by_keyword.iter().map(String::as_str).collect();
     let mn: HashSet<&str> = by_meaning.iter().map(String::as_str).collect();
@@ -251,6 +330,45 @@ mod tests {
     use super::*;
 
     #[test]
+    fn cutoffs_drop_weak_candidates_and_allow_empty() {
+        let c = Cutoffs {
+            min_similarity: 0.6,
+            max_drop: 0.1,
+            keyword_ratio: 0.5,
+            min_bm25: 1.0,
+        };
+        let m = vec![("a".into(), 0.8), ("b".into(), 0.72), ("c".into(), 0.65)];
+        assert_eq!(cut_meaning(m, c), ["a", "b"], "c is too far below a");
+        assert!(
+            cut_meaning(vec![("a".into(), 0.55)], c).is_empty(),
+            "below floor"
+        );
+        let k = vec![("a".into(), -10.0), ("b".into(), -6.0), ("c".into(), -2.0)];
+        assert_eq!(cut_keyword(k, c), ["a", "b"]);
+        assert!(
+            cut_keyword(vec![("a".into(), -0.5)], c).is_empty(),
+            "below bm25 floor"
+        );
+        let off = Cutoffs::floor(0.0);
+        assert_eq!(
+            cut_keyword(vec![("a".into(), -10.0), ("c".into(), -0.1)], off).len(),
+            2
+        );
+    }
+
+    #[test]
+    fn stopwords_are_dropped_unless_nothing_else_is_left() {
+        assert_eq!(
+            fts_query("how does the recall work"),
+            Some(r#""recall" OR "work""#.to_string())
+        );
+        assert_eq!(
+            fts_query("what is it"),
+            Some(r#""what" OR "is" OR "it""#.to_string())
+        );
+    }
+
+    #[test]
     fn handles_keep_legacy_kind_prefixes() {
         assert_eq!(handle("223a55a0-1b2c-4d5e-8f90-123456789abc"), "223a55a0");
         assert_eq!(handle("commit:3f2a9b1c0d4e"), "commit:3f2a9b1c");
@@ -264,7 +382,7 @@ mod tests {
         assert_eq!(fts_query("*** -- ()"), None);
         assert_eq!(
             fts_query("SQLite AND \"wal\" NEAR(x) -drop"),
-            Some(r#""sqlite" OR "and" OR "wal" OR "near" OR "x" OR "drop""#.to_string())
+            Some(r#""sqlite" OR "wal" OR "near" OR "x" OR "drop""#.to_string())
         );
         assert_eq!(
             fts_query("db DB Db"),

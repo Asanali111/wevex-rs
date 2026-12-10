@@ -10,7 +10,7 @@ use std::time::Instant;
 use wevex_core::briefing::{self, Briefing};
 use wevex_core::embedding::{VectorIndex, embed_pending, model_key};
 use wevex_core::memory::{self, Remember, SyncReport};
-use wevex_core::recall::{self, estimate_tokens};
+use wevex_core::recall::{self, Cutoffs, estimate_tokens};
 use wevex_core::storage::{Store, fragments};
 use wevex_core::{Error, Result, scope, usage};
 use wevex_embed::Embedder;
@@ -23,9 +23,6 @@ pub const MAX_K: usize = 20;
 pub const HANDLES_BUDGET: usize = 250;
 /// Token budget for a recall with full text (fallback chunk tier: 300–500).
 pub const FULL_BUDGET: usize = 500;
-/// Cosine floor for the meaning leg. bge-small puts unrelated text around
-/// 0.3–0.45 and related text above 0.55; tune on the labelled eval.
-pub const MIN_SIMILARITY: f32 = 0.5;
 
 pub struct Engine {
     store: Store,
@@ -33,7 +30,7 @@ pub struct Engine {
     model: String,
     index: RwLock<VectorIndex>,
     memory_dir: PathBuf,
-    min_similarity: f32,
+    cutoffs: Cutoffs,
     /// One embedding pass at a time.
     embedding: Mutex<()>,
 }
@@ -90,13 +87,14 @@ impl Engine {
             model,
             index: RwLock::new(index),
             memory_dir,
-            min_similarity: MIN_SIMILARITY,
+            cutoffs: Cutoffs::BGE_SMALL,
             embedding: Mutex::new(()),
         })
     }
 
-    pub fn with_min_similarity(mut self, v: f32) -> Self {
-        self.min_similarity = v;
+    /// Replace the default (bge-small) relevance cutoffs.
+    pub fn with_cutoffs(mut self, c: Cutoffs) -> Self {
+        self.cutoffs = c;
         self
     }
 
@@ -148,7 +146,7 @@ impl Engine {
                 &a.query,
                 scopes.as_ref(),
                 k,
-                self.min_similarity,
+                self.cutoffs,
             )?;
             if a.full {
                 recall::render_full(c, &hits, FULL_BUDGET)

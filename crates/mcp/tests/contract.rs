@@ -20,7 +20,7 @@ fn engine(dir: &std::path::Path) -> Arc<Engine> {
     Arc::new(
         Engine::new(store, Arc::new(HashEmbedder::new(64)), dir.join("memory"))
             .unwrap()
-            .with_min_similarity(0.0),
+            .with_cutoffs(wevex_core::recall::Cutoffs::floor(0.0)),
     )
 }
 

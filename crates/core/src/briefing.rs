@@ -92,16 +92,20 @@ fn rows(conn: &Connection, sql: &str, args: Vec<String>) -> Result<Vec<Row>> {
     Ok(rows)
 }
 
-/// Live fragments of `kinds` in `scope_id`, most valuable first.
-fn valuable(conn: &Connection, scope_id: &str, kinds: &[&str]) -> Result<Vec<Row>> {
+/// Live fragments of `kinds` in any of `scope_ids`, most valuable first.
+fn valuable(conn: &Connection, scope_ids: &[String], kinds: &[&str]) -> Result<Vec<Row>> {
+    if scope_ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let scopes = vec!["?"; scope_ids.len()].join(", ");
     let marks = vec!["?"; kinds.len()].join(", ");
-    let mut args = vec![scope_id.to_string()];
+    let mut args = scope_ids.to_vec();
     args.extend(kinds.iter().map(|k| k.to_string()));
     rows(
         conn,
         &format!(
             "SELECT id, type, content, julianday(created_at) FROM fragments
-              WHERE scope_id = ?1 AND type IN ({marks}) AND {LIVE}
+              WHERE scope_id IN ({scopes}) AND type IN ({marks}) AND {LIVE}
               ORDER BY value DESC, julianday(created_at), id"
         ),
         args,
@@ -141,9 +145,11 @@ pub fn build(conn: &Connection, handle: &str) -> Result<Briefing> {
         format!("# Briefing · {handle}\nLines are handles; `get` one to read the whole fact.\n");
     let mut ids = Vec::new();
 
-    if let Some(personal) = scope::id_for(conn, scope::PERSONAL)?
-        && handle != scope::PERSONAL
-    {
+    // Sorted so the stable text does not depend on hash order.
+    let mut personal: Vec<String> = scope::personal_ids(conn)?.into_iter().collect();
+    personal.sort();
+    let own_personal = scope::is_personal(handle);
+    if !own_personal {
         let (lines, got, _) = pick(valuable(conn, &personal, RULE_KINDS)?, RULES_BUDGET, |r| {
             format!("- {} {}", short(&r.id), title(&r.content))
         });
@@ -156,9 +162,15 @@ pub fn build(conn: &Connection, handle: &str) -> Result<Briefing> {
     }
 
     let scope_id = scope::id_for(conn, handle)?;
-    if let Some(sid) = &scope_id {
+    // A personal briefing covers every personal scope.
+    let main: Vec<String> = match (&scope_id, own_personal) {
+        (Some(_), true) => personal.clone(),
+        (Some(sid), false) => vec![sid.clone()],
+        (None, _) => Vec::new(),
+    };
+    if !main.is_empty() {
         let (lines, got, _) = pick(
-            valuable(conn, sid, PROJECT_KINDS)?,
+            valuable(conn, &main, PROJECT_KINDS)?,
             STABLE_BUDGET
                 .saturating_sub(estimate_tokens(&stable) + estimate_tokens("\n## Project\n")),
             |r| format!("- {} {} · {}", short(&r.id), r.kind, title(&r.content)),
@@ -367,6 +379,39 @@ mod tests {
         );
         assert!(estimate_tokens(&b.now) <= NOW_BUDGET);
         assert!(b.now.lines().count() <= 1 + SESSIONS + RECENT);
+    }
+
+    #[test]
+    fn rules_include_legacy_personal_scope() {
+        let c = db();
+        let (_, owner) = scope::ensure_personal(&c).unwrap();
+        c.execute(
+            "INSERT INTO scopes (id, handle, type, name, owner_id)
+             VALUES ('old', 'personal:me', 'personal', 'me', ?1)",
+            [&owner],
+        )
+        .unwrap();
+        c.execute(
+            "INSERT INTO fragments (id, type, content, scope_id, owner_id)
+             VALUES ('f1', 'decision', 'Prefer short answers', 'old', ?1)",
+            [&owner],
+        )
+        .unwrap();
+        c.execute(
+            "INSERT INTO fragments (id, type, content, scope_id, owner_id)
+             VALUES ('f2', 'requirement', 'Never add attribution trailers', 'old', ?1)",
+            [&owner],
+        )
+        .unwrap();
+        add(&c, "project:x", "decision", "Use WAL", "2026-01-01");
+        let b = build(&c, "project:x").unwrap();
+        assert!(
+            b.stable.contains("Never add attribution trailers"),
+            "{}",
+            b.stable
+        );
+        let p2 = build(&c, scope::PERSONAL).unwrap();
+        assert!(p2.stable.contains("Prefer short answers"), "{}", p2.stable);
     }
 
     #[test]

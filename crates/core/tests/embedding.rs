@@ -176,7 +176,7 @@ fn long_fragments_are_embedded_as_parts_and_found_by_any_part() {
 
 mod recall {
     use super::*;
-    use wevex_core::recall::recall;
+    use wevex_core::recall::{Cutoffs, recall};
 
     #[test]
     fn hybrid_recall_finds_by_keyword_and_meaning_within_scope() {
@@ -216,7 +216,7 @@ mod recall {
         assert_eq!(ix.len(), 3);
 
         let hits = store
-            .read(|c| recall(c, &e, &ix, "sqlite backup", None, 10, 0.1))
+            .read(|c| recall(c, &e, &ix, "sqlite backup", None, 10, Cutoffs::floor(0.1)))
             .unwrap();
         let found: Vec<&str> = hits.iter().map(|h| h.id.as_str()).collect();
         assert!(
@@ -229,7 +229,17 @@ mod recall {
 
         let s1: HashSet<String> = ["s1".to_string()].into();
         let hits = store
-            .read(|c| recall(c, &e, &ix, "sqlite backup", Some(&s1), 10, 0.1))
+            .read(|c| {
+                recall(
+                    c,
+                    &e,
+                    &ix,
+                    "sqlite backup",
+                    Some(&s1),
+                    10,
+                    Cutoffs::floor(0.1),
+                )
+            })
             .unwrap();
         assert!(
             hits.iter().all(|h| h.id != "other"),
@@ -238,14 +248,14 @@ mod recall {
         assert_eq!(hits[0].id, "db");
 
         let hits = store
-            .read(|c| recall(c, &e, &ix, "kubernetes", None, 3, 0.1))
+            .read(|c| recall(c, &e, &ix, "kubernetes", None, 3, Cutoffs::floor(0.1)))
             .unwrap();
         assert_eq!(hits[0].id, "fresh");
         assert!(hits[0].by_keyword && !hits[0].by_meaning);
 
         assert!(
             store
-                .read(|c| recall(c, &e, &ix, "   ", None, 3, 0.1))
+                .read(|c| recall(c, &e, &ix, "   ", None, 3, Cutoffs::floor(0.1)))
                 .unwrap()
                 .is_empty()
         );
