@@ -84,14 +84,26 @@ pub fn resolve(conn: &Connection, handle: &str) -> Result<Option<Fragment>> {
     if let Some(f) = get(conn, handle)? {
         return Ok(Some(f));
     }
-    if handle.len() < 4 || !handle.chars().all(|c| c.is_ascii_hexdigit() || c == '-') {
+    // At least 4 characters after any `kind:` prefix, so `commit:` alone
+    // never matches every commit.
+    let tail = handle.rsplit_once(':').map_or(handle, |(_, t)| t);
+    if tail.chars().count() < 4 {
         return Ok(None);
     }
+    // Prefix match on the id as stored (UUIDs are lowercase; legacy ids keep
+    // their case), with LIKE wildcards escaped.
+    let pattern = format!(
+        "{}%",
+        handle
+            .replace('\\', "\\\\")
+            .replace('%', "\\%")
+            .replace('_', "\\_")
+    );
     let mut stmt = conn.prepare(&format!(
-        "SELECT {COLUMNS} FROM fragments WHERE id LIKE ?1 || '%' LIMIT 2"
+        "SELECT {COLUMNS} FROM fragments WHERE id LIKE ?1 ESCAPE '\\' LIMIT 2"
     ))?;
     let mut found: Vec<Fragment> = stmt
-        .query_map([handle.to_lowercase()], Fragment::from_row)?
+        .query_map([pattern], Fragment::from_row)?
         .collect::<rusqlite::Result<_>>()?;
     Ok(if found.len() == 1 { found.pop() } else { None })
 }

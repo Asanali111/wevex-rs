@@ -200,6 +200,89 @@ fn replaces_retires_the_old_fact() {
     assert!(e.get(&old, None).unwrap().contains("replaced by"));
 }
 
+/// Python and Swift wrote ids like `commit:<sha>` and `session:<uuid>`.
+/// Their handles must be unique and expandable by `get`.
+#[test]
+fn legacy_prefixed_ids_get_usable_handles() {
+    let tmp = tempfile::tempdir().unwrap();
+    let e = engine(tmp.path());
+    let ids = [
+        (
+            "state",
+            "commit:3f2a9b1c0d4e5f60",
+            "Commit 3f2a9b1 in app: fix the zebra parser",
+        ),
+        (
+            "state",
+            "commit:3f2a77770000aaaa",
+            "Commit 3f2a777 in app: zebra docs",
+        ),
+        (
+            "conversation",
+            "session:9e8d7c6b-1111-2222",
+            "Session 2026-12-01 in app: zebra work",
+        ),
+        (
+            "conversation",
+            "session:1a2b3c4d-3333-4444",
+            "Session 2026-12-02 in app: zebra review",
+        ),
+    ];
+    e.store()
+        .write(move |c| {
+            let sid = wevex_core::scope::ensure(c, "project:app")?;
+            let (_, owner) = wevex_core::scope::ensure_personal(c)?;
+            for (kind, id, text) in ids {
+                let mut f =
+                    wevex_core::storage::fragments::NewFragment::new(kind, text, &sid, &owner);
+                f.id = Some(id.to_string());
+                c.execute(
+                    "UPDATE fragments SET updated_at = datetime('now') WHERE id = ?1",
+                    [wevex_core::storage::fragments::insert(c, &f)?.id()],
+                )?;
+            }
+            Ok(())
+        })
+        .unwrap();
+    let out = e
+        .recall(
+            &RecallArgs {
+                query: "zebra".into(),
+                scope: Some("app".into()),
+                k: Some(10),
+                ..Default::default()
+            },
+            None,
+        )
+        .unwrap();
+    let handles: Vec<&str> = out
+        .lines()
+        .map(|l| l.split_whitespace().nth(1).unwrap())
+        .collect();
+    assert_eq!(handles.len(), 4, "{out}");
+    for h in [
+        "commit:3f2a9b1c",
+        "commit:3f2a7777",
+        "session:9e8d7c6b",
+        "session:1a2b3c4d",
+    ] {
+        assert!(handles.contains(&h), "{h} missing from {out}");
+        assert!(e.get(h, None).is_ok(), "get {h}");
+    }
+    assert!(
+        e.get("commit:3f2a9b1c", None)
+            .unwrap()
+            .contains("zebra parser")
+    );
+    // Too short or ambiguous prefixes are refused, not guessed.
+    assert!(e.get("commit:", None).is_err());
+    assert!(e.get("commit:3f2a", None).is_err());
+    // The briefing uses the same handles.
+    let b = e.briefing("app").unwrap();
+    assert!(b.now.contains("session:9e8d7c6b"), "{}", b.now);
+    assert!(b.now.contains("commit:3f2a9b1c"), "{}", b.now);
+}
+
 #[test]
 fn briefing_stable_block_is_identical_across_calls() {
     let tmp = tempfile::tempdir().unwrap();

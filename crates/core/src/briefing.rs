@@ -22,7 +22,7 @@ use rusqlite::{Connection, params_from_iter};
 
 use crate::Result;
 use crate::memory::title;
-use crate::recall::{HANDLE_LEN, estimate_tokens};
+use crate::recall::estimate_tokens;
 use crate::scope;
 use crate::storage::fragments::LIVE;
 
@@ -74,7 +74,7 @@ struct Row {
 }
 
 fn short(id: &str) -> String {
-    id.chars().take(HANDLE_LEN).collect()
+    crate::recall::handle(id)
 }
 
 fn rows(conn: &Connection, sql: &str, args: Vec<String>) -> Result<Vec<Row>> {

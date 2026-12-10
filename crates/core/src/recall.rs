@@ -162,6 +162,21 @@ pub fn estimate_tokens(text: &str) -> usize {
 /// in any realistic memory; [`crate::storage::fragments::resolve`] expands them.
 pub const HANDLE_LEN: usize = 8;
 
+/// The short handle for a fragment id: its first [`HANDLE_LEN`] characters.
+/// Legacy ids with a kind prefix (`commit:<sha>`, `session:<uuid>`, written
+/// by Python and Swift) keep the prefix and take [`HANDLE_LEN`] characters
+/// after it, so `commit:3f2a…` does not shrink to an unusable `commit:3`.
+pub fn handle(id: &str) -> String {
+    let (prefix, rest) = match id.rsplit_once(':') {
+        Some((p, r)) => (&id[..p.len() + 1], r),
+        None => ("", id),
+    };
+    format!(
+        "{prefix}{}",
+        rest.chars().take(HANDLE_LEN).collect::<String>()
+    )
+}
+
 /// Recall results as handles: one short line per hit (id, type, scope,
 /// title), not the full text. The agent expands only what it needs, so a
 /// recall costs ~15 tokens per result instead of hundreds. Stops before
@@ -211,7 +226,7 @@ fn render(
         else {
             continue;
         };
-        let handle: String = h.id.chars().take(HANDLE_LEN).collect();
+        let handle = handle(&h.id);
         let block = if full {
             format!("## {handle} {kind} · {scope}\n{}\n\n", content.trim())
         } else {
@@ -234,6 +249,14 @@ fn render(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn handles_keep_legacy_kind_prefixes() {
+        assert_eq!(handle("223a55a0-1b2c-4d5e-8f90-123456789abc"), "223a55a0");
+        assert_eq!(handle("commit:3f2a9b1c0d4e"), "commit:3f2a9b1c");
+        assert_eq!(handle("session:9e8d7c6b-aaaa"), "session:9e8d7c6b");
+        assert_eq!(handle("abc"), "abc");
+    }
 
     #[test]
     fn fts_query_quotes_words_and_drops_operators() {

@@ -217,10 +217,7 @@ impl Engine {
             });
             memory::remember(c, &dir, &r)
         })?;
-        Ok(format!(
-            "saved {} → {rel}",
-            &id[..id.len().min(recall::HANDLE_LEN)]
-        ))
+        Ok(format!("saved {} → {rel}", recall::handle(&id)))
     }
 
     /// The full text of one fact. Counts as use of the latest recall that
@@ -235,7 +232,7 @@ impl Engine {
         })?;
         let mut out = format!(
             "## {} {} · {scope_handle}\n{}",
-            &f.id[..f.id.len().min(recall::HANDLE_LEN)],
+            recall::handle(&f.id),
             f.kind,
             f.content.trim()
         );
@@ -244,10 +241,7 @@ impl Engine {
             notes.push(format!("valid until {until}"));
         }
         if let Some(by) = &f.superseded_by {
-            notes.push(format!(
-                "replaced by {}",
-                &by[..by.len().min(recall::HANDLE_LEN)]
-            ));
+            notes.push(format!("replaced by {}", recall::handle(by)));
         } else if f.is_stale {
             notes.push("stale".into());
         }
