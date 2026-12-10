@@ -115,10 +115,10 @@ fn split_front(text: &str) -> (Vec<&str>, &str) {
 
 fn scalar(v: &str) -> String {
     let v = v.trim();
-    if v.starts_with('"') {
-        if let Ok(s) = serde_json::from_str::<String>(v) {
-            return s;
-        }
+    if v.starts_with('"')
+        && let Ok(s) = serde_json::from_str::<String>(v)
+    {
+        return s;
     }
     v.trim_matches('\'').to_string()
 }
@@ -369,10 +369,10 @@ pub fn remember(conn: &Connection, dir: &Path, r: &Remember) -> Result<(String, 
         r.created_by_tool.as_deref(),
         r.session_id.as_deref(),
     )?;
-    if let Some(old) = &r.supersedes {
-        if let Some(old_rel) = file_of(conn, old)? {
-            let _ = std::fs::remove_file(dir.join(&old_rel));
-        }
+    if let Some(old) = &r.supersedes
+        && let Some(old_rel) = file_of(conn, old)?
+    {
+        let _ = std::fs::remove_file(dir.join(&old_rel));
     }
     write_indexes(conn, dir)?;
     Ok((id, rel))
@@ -452,17 +452,17 @@ fn upsert(
             )?;
         }
     }
-    if let Some(old) = &f.supersedes {
-        if old != id {
-            conn.execute(
-                "UPDATE fragments SET superseded_by_fragment_id = ?2 WHERE id = ?1",
-                params![old, id],
-            )?;
-            conn.execute(
-                "UPDATE fragments SET supersedes_fragment_id = ?2 WHERE id = ?1",
-                params![id, old],
-            )?;
-        }
+    if let Some(old) = &f.supersedes
+        && old != id
+    {
+        conn.execute(
+            "UPDATE fragments SET superseded_by_fragment_id = ?2 WHERE id = ?1",
+            params![old, id],
+        )?;
+        conn.execute(
+            "UPDATE fragments SET supersedes_fragment_id = ?2 WHERE id = ?1",
+            params![id, old],
+        )?;
     }
     Ok(true)
 }
@@ -521,11 +521,11 @@ pub fn sync(conn: &Connection, dir: &Path) -> Result<SyncReport> {
         if f.body.is_empty() {
             continue;
         }
-        if let Some(k) = &f.kind {
-            if !KINDS.contains(&k.as_str()) {
-                report.errors.push(format!("{rel_s}: unknown type `{k}`"));
-                continue;
-            }
+        if let Some(k) = &f.kind
+            && !KINDS.contains(&k.as_str())
+        {
+            report.errors.push(format!("{rel_s}: unknown type `{k}`"));
+            continue;
         }
         let mut text = text;
         if f.id.is_none() || f.id.as_ref().is_some_and(|i| seen.contains(i)) {

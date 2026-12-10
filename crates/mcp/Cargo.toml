@@ -1,6 +1,6 @@
 [package]
 name = "wevex-mcp"
-description = "MCP server over streamable HTTP."
+description = "MCP server: recall, remember, get and project briefings over streamable HTTP or stdio."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -9,3 +9,17 @@ repository.workspace = true
 authors.workspace = true
 
 [dependencies]
+wevex-core.workspace = true
+wevex-embed.workspace = true
+rmcp.workspace = true
+schemars.workspace = true
+serde.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+axum.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+serde_json.workspace = true
+rusqlite.workspace = true
+rmcp = { workspace = true, features = ["client", "transport-streamable-http-client-reqwest", "reqwest"] }

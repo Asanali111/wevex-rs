@@ -55,6 +55,9 @@ impl BgeSmall {
     /// Longest input in tokens, [CLS] and [SEP] included; longer input is
     /// truncated.
     const MAX_TOKENS: usize = 512;
+    /// Tokens of text one input holds: [`Self::MAX_TOKENS`] less [CLS] and
+    /// [SEP]. What [`Embedder::max_tokens`] reports.
+    pub const MAX_INPUT: usize = Self::MAX_TOKENS - 2;
 
     /// Load from `models_dir/bge-small-en-v1.5`, downloading (~134 MB) and
     /// verifying the files on first use.
@@ -143,7 +146,7 @@ impl Embedder for BgeSmall {
     }
 
     fn max_tokens(&self) -> usize {
-        Self::MAX_TOKENS - 2 // [CLS] and [SEP]
+        Self::MAX_INPUT
     }
 
     fn token_starts(&self, text: &str) -> Result<Vec<usize>> {

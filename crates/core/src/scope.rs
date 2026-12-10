@@ -48,10 +48,10 @@ pub fn project_handle(cwd: &Path, home: Option<&Path>) -> String {
         if home.is_some_and(|h| dir == h) {
             break;
         }
-        if dir.join(".git").exists() {
-            if let Some(name) = dir.file_name() {
-                return format!("project:{}", slug(&name.to_string_lossy()));
-            }
+        if dir.join(".git").exists()
+            && let Some(name) = dir.file_name()
+        {
+            return format!("project:{}", slug(&name.to_string_lossy()));
         }
     }
     GENERAL.to_string()

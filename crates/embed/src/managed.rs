@@ -55,16 +55,6 @@ impl Managed {
         self.lock_state().model.is_some()
     }
 
-    /// Embed one query, from the cache when possible.
-    pub fn embed_query(&self, text: &str) -> Result<Vec<f32>> {
-        if let Some(v) = self.lock_cache().get(text) {
-            return Ok(v);
-        }
-        let v = self.embed(&[text])?.remove(0);
-        self.lock_cache().put(text.to_owned(), v.clone());
-        Ok(v)
-    }
-
     /// Drop the model if it has not been used for `idle`. Returns whether it
     /// was unloaded. The query cache is kept: it is small and still valid.
     pub fn unload_if_idle(&self, idle: Duration) -> bool {
@@ -107,6 +97,16 @@ impl Embedder for Managed {
         self.with_model(|m| m.embed(texts))
     }
 
+    /// From the cache when possible.
+    fn embed_query(&self, text: &str) -> Result<Vec<f32>> {
+        if let Some(v) = self.lock_cache().get(text) {
+            return Ok(v);
+        }
+        let v = self.embed(&[text])?.remove(0);
+        self.lock_cache().put(text.to_owned(), v.clone());
+        Ok(v)
+    }
+
     fn max_tokens(&self) -> usize {
         self.max_tokens
     }
@@ -140,10 +140,10 @@ impl QueryCache {
         if self.cap == 0 || self.map.contains_key(&k) {
             return;
         }
-        if self.map.len() == self.cap {
-            if let Some(old) = self.order.pop_front() {
-                self.map.remove(&old);
-            }
+        if self.map.len() == self.cap
+            && let Some(old) = self.order.pop_front()
+        {
+            self.map.remove(&old);
         }
         self.order.push_back(k.clone());
         self.map.insert(k, v);

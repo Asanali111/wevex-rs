@@ -39,6 +39,12 @@ pub trait Embedder: Send + Sync {
     /// One unit-length vector of [`Embedder::dim`] values per text, in order.
     fn embed(&self, texts: &[&str]) -> Result<Vec<Vec<f32>>>;
 
+    /// Embed one search query. Implementations may answer repeated queries
+    /// from a cache (see [`Managed`]).
+    fn embed_query(&self, text: &str) -> Result<Vec<f32>> {
+        self.embed(&[text]).map(|mut v| v.remove(0))
+    }
+
     /// Most tokens of text one input can hold, special tokens excluded.
     /// Anything longer is silently truncated by the model, so callers split
     /// long text first (see `wevex_core::embedding`).
